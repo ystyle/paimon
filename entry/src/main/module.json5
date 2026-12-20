@@ -38,6 +38,7 @@
     "abilities": [
       {
         "name": "EntryAbility",
+        "preferMultiWindowOrientation": "landscape_auto",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:icon",

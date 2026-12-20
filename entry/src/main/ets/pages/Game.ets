@@ -27,6 +27,34 @@ struct GamePage {
   controller: webview.WebviewController = new webview.WebviewController()
   context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext
   private userAgent: string = deviceInfo.deviceType === '2in1' ? PCUserAgent : MobileUserAgent
+  private wasFloating: boolean = false
+  private activationTimer: number = -1
+
+  private trackWindowMode = (status: window.WindowStatusType): void => {
+    // 最小化后可能只能读到 MINIMIZE，保留收起前的窗口模式。
+    if (status !== window.WindowStatusType.MINIMIZE) {
+      this.wasFloating = status === window.WindowStatusType.FLOATING
+    }
+  }
+
+  private handleVisibility = (visible: boolean): void => {
+    clearTimeout(this.activationTimer)
+    if (visible || !this.wasFloating || !this.webViewReady || this.hasError) {
+      return
+    }
+    // 等 ArkWeb 处理隐藏事件后仅激活一次，不轮询或刷新游戏。
+    this.activationTimer = setTimeout(() => {
+      if (!this.wasFloating || this.hasError) {
+        return
+      }
+      try {
+        this.controller.onActive()
+        console.info('小窗隐藏后已请求激活 ArkWeb')
+      } catch (e) {
+        console.error('小窗激活 ArkWeb 失败', e)
+      }
+    }, 100)
+  }
 
   pageTransition() {
     // 快速滑入动画
@@ -55,18 +83,27 @@ struct GamePage {
   }
 
   aboutToDisappear() {
+    clearTimeout(this.activationTimer)
     if (this.loadTimer) {
       clearTimeout(this.loadTimer)
     }
 
-    window.getLastWindow(this.context, (err, current) => {
+    try {
+      const current = this.context.windowStage.getMainWindowSync()
       if (deviceInfo.deviceType === '2in1') {
         current.setWindowDecorVisible(true)
         current.recover().catch((e: BusinessError) => console.error('recover failed', e))
       } else if (deviceInfo.deviceType === 'phone' || deviceInfo.deviceType === 'tablet') {
+        current.off('windowVisibilityChange', this.handleVisibility)
+        current.off('windowStatusChange', this.trackWindowMode)
+        current.disableLandscapeMultiWindow()
+          .catch((e: BusinessError) => console.error('disableLandscapeMultiWindow failed', e))
         current.setPreferredOrientation(window.Orientation.PORTRAIT)
+          .catch((e: BusinessError) => console.error('restore portrait failed', e))
       }
-    })
+    } catch (e) {
+      console.error('Failed to restore game window', e)
+    }
   }
 
   aboutToAppear() {
@@ -74,7 +111,8 @@ struct GamePage {
     this.transitionType = params.type as SlideEffect;
     this.game = params.data as Game;
 
-    window.getLastWindow(this.context, (err, current) => {
+    try {
+      const current = this.context.windowStage.getMainWindowSync()
       current.setWindowSystemBarEnable([])
       current.setWindowLayoutFullScreen(true)
 
@@ -84,8 +122,16 @@ struct GamePage {
           .catch((e: BusinessError) => console.error('maximize failed', e))
       } else if (deviceInfo.deviceType === 'phone' || deviceInfo.deviceType === 'tablet') {
         current.setPreferredOrientation(window.Orientation.LANDSCAPE)
+          .catch((e: BusinessError) => console.error('set landscape failed', e))
+        current.enableLandscapeMultiWindow()
+          .catch((e: BusinessError) => console.error('enableLandscapeMultiWindow failed', e))
+        this.trackWindowMode(current.getWindowStatus())
+        current.on('windowStatusChange', this.trackWindowMode)
+        current.on('windowVisibilityChange', this.handleVisibility)
       }
-    })
+    } catch (e) {
+      console.error('Failed to configure game window', e)
+    }
 
     if (this.game.nickname && this.game.tips && this.game.tips.length > 0) {
       router.showAlertBeforeBackPage({
