@@ -43,7 +43,8 @@ struct Index {
     if (!canIUse('SystemCapability.Web.Webview.Core')) {
       console.error('WebView权限不可用')
     }
-    window.getLastWindow(this.context, (err, current) => {
+    try {
+      const current = this.context.windowStage.getMainWindowSync()
       current.setWindowSystemBarEnable(['status', 'navigation'])
       current.setWindowLayoutFullScreen(false)
 
@@ -52,8 +53,13 @@ struct Index {
         current.recover().catch((e: BusinessError) => console.error('recover failed', e))
       } else if (deviceInfo.deviceType === 'phone' || deviceInfo.deviceType === 'tablet') {
         current.setPreferredOrientation(window.Orientation.PORTRAIT)
+          .catch((e: BusinessError) => console.error('set portrait failed', e))
+        current.disableLandscapeMultiWindow()
+          .catch((e: BusinessError) => console.error('disableLandscapeMultiWindow failed', e))
       }
-    })
+    } catch (e) {
+      console.error('Failed to configure home window', e)
+    }
   }
 
   // 游戏卡片点击事件
