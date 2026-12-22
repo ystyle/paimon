@@ -1,0 +1,28 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "genshin",
+      "label": "$string:genshin_label",
+      "icon": "$media:genshin",
+      "wants": [
+        {
+          "bundleName": "top.ystyle.ohos.paimon",
+          "abilityName": "EntryAbility",
+          "parameters": { "game": "genshin" }
+        }
+      ]
+    },
+    {
+      "shortcutId": "star_rail",
+      "label": "$string:star_rail_label",
+      "icon": "$media:star_rail",
+      "wants": [
+        {
+          "bundleName": "top.ystyle.ohos.paimon",
+          "abilityName": "EntryAbility",
+          "parameters": { "game": "star_rail" }
+        }
+      ]
+    }
+  ]
+}

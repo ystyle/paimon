@@ -1,166 +1,197 @@
-import webview from '@ohos.web.webview'
-import window from '@ohos.window';
-import deviceInfo from '@ohos.deviceInfo';
-import { BusinessError } from '@ohos.base';
-import common from '@ohos.app.ability.common';
-import router from '@ohos.router';
+import { webview } from '@kit.ArkWeb'
+import { url } from '@kit.ArkTS'
+import { window } from '@kit.ArkUI'
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit'
+import { common } from '@kit.AbilityKit'
 import { MobileUserAgent, PCUserAgent } from '../common'
-import { Game } from '../model/model';
+import { idleKeepAlive } from '../common/idleKeepAlive'
+import { GameAudioTask } from '../common/GameAudioTask'
+import { gameUrl } from '../model/model'
 
-const ANIMATION_TIME: number = 300
+const IS_PC = deviceInfo.deviceType === '2in1'
+const IS_MOBILE = deviceInfo.deviceType === 'phone' || deviceInfo.deviceType === 'tablet'
+const USER_AGENT = IS_PC ? PCUserAgent : MobileUserAgent
+
+interface Popup {
+  id: number
+  controller: webview.WebviewController
+}
 
 @Entry
 @Component
 struct GamePage {
-  // 页面状态
-  @State isLoading: boolean = true
-  @State hasError: boolean = false
-  @State errorMessage: string = ''
-  @State tipsindex: number = 0
-  @State game: Game = {} as Game
-  @State loadTimer: number = 0
-  @State webViewReady: boolean = false
+  @StorageProp('gameId') @Watch('switchGame') gameId: string = 'star_rail'
+  @State private hasError: boolean = false
+  @State private popups: Popup[] = []
+  private nextPopupId: number = 0
 
-  // 动画状态
-  @State transitionType: SlideEffect = SlideEffect.Top
-
-  controller: webview.WebviewController = new webview.WebviewController()
-  context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext
-  private userAgent: string = deviceInfo.deviceType === '2in1' ? PCUserAgent : MobileUserAgent
-  private wasFloating: boolean = false
+  private controller: webview.WebviewController = new webview.WebviewController()
+  private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext
+  private audioTask: GameAudioTask = new GameAudioTask(this.context)
   private activationTimer: number = -1
-
-  private trackWindowMode = (status: window.WindowStatusType): void => {
-    // 最小化后可能只能读到 MINIMIZE，保留收起前的窗口模式。
-    if (status !== window.WindowStatusType.MINIMIZE) {
-      this.wasFloating = status === window.WindowStatusType.FLOATING
-    }
-  }
+  private orientationPending: Promise<void> = Promise.resolve()
 
   private handleVisibility = (visible: boolean): void => {
     clearTimeout(this.activationTimer)
-    if (visible || !this.wasFloating || !this.webViewReady || this.hasError) {
+    if (visible) {
       return
     }
     // 等 ArkWeb 处理隐藏事件后仅激活一次，不轮询或刷新游戏。
     this.activationTimer = setTimeout(() => {
-      if (!this.wasFloating || this.hasError) {
+      if (this.hasError) {
         return
       }
       try {
         this.controller.onActive()
-        console.info('小窗隐藏后已请求激活 ArkWeb')
       } catch (e) {
-        console.error('小窗激活 ArkWeb 失败', e)
+        console.error('后台激活 ArkWeb 失败', e)
       }
     }, 100)
   }
 
-  pageTransition() {
-    // 快速滑入动画
-    PageTransitionEnter({ duration: ANIMATION_TIME, curve: Curve.EaseInOut })
-      .slide(this.transitionType)
-
-    // 快速滑出动画
-    PageTransitionExit({ duration: ANIMATION_TIME, curve: Curve.EaseInOut })
-      .slide(this.transitionType)
+  private setOrientation(orientation: window.Orientation): void {
+    // 快速开关子窗口时，等上一次旋转完成后再设置方向。
+    this.orientationPending = this.orientationPending.then(() => {
+      return this.context.windowStage.getMainWindowSync().setPreferredOrientation(orientation)
+    }).catch((e: BusinessError) => console.error('设置窗口方向失败', e))
   }
 
-  onPageShow() {
-    if (this.game.tips && this.game.tips.length > 0) {
-      let index = Math.random() * 100 % this.game.tips.length
-      this.tipsindex = Number(index.toFixed(0))
+  private setPopups(popups: Popup[]): void {
+    const hadPopup = this.popups.length > 0
+    this.popups = popups
+    const hasPopup = popups.length > 0
+    if (hadPopup === hasPopup || !IS_MOBILE) {
+      return
     }
+    this.setOrientation(hasPopup ? window.Orientation.AUTO_ROTATION : window.Orientation.LANDSCAPE)
+  }
 
-    // 设置超时机制
-    this.loadTimer = setTimeout(() => {
-      if (this.isLoading) {
-        console.log('WebView加载超时，自动显示内容')
-        this.isLoading = false
-        this.webViewReady = true
+  private openPopup = (event: OnWindowNewEvent): void => {
+    const controller = new webview.WebviewController()
+    this.setPopups(this.popups.concat({ id: this.nextPopupId++, controller }))
+    event.handler.setWebController(controller)
+  }
+
+  private closePopup(id: number): void {
+    this.setPopups(this.popups.filter(popup => popup.id !== id))
+  }
+
+  onBackPress(): boolean {
+    const popup = this.popups[this.popups.length - 1]
+    if (!popup) {
+      return true
+    }
+    try {
+      if (popup.controller.accessBackward()) {
+        popup.controller.backward()
+        return true
       }
-    }, 10000) // 10秒超时
+    } catch (e) {
+      console.error('子窗口后退失败', e)
+    }
+    this.closePopup(popup.id)
+    return true
+  }
+
+  private switchGame(): void {
+    this.setPopups([])
+    this.audioTask.stop()
+    clearTimeout(this.activationTimer)
+    // 新页面使用独立控制器，避免切换时与旧 Web 实例同时绑定。
+    this.controller = new webview.WebviewController()
+    this.hasError = false
   }
 
   aboutToDisappear() {
+    this.audioTask.dispose()
     clearTimeout(this.activationTimer)
-    if (this.loadTimer) {
-      clearTimeout(this.loadTimer)
-    }
 
     try {
       const current = this.context.windowStage.getMainWindowSync()
-      if (deviceInfo.deviceType === '2in1') {
+      if (IS_PC) {
         current.setWindowDecorVisible(true)
         current.recover().catch((e: BusinessError) => console.error('recover failed', e))
-      } else if (deviceInfo.deviceType === 'phone' || deviceInfo.deviceType === 'tablet') {
+      } else if (IS_MOBILE) {
         current.off('windowVisibilityChange', this.handleVisibility)
-        current.off('windowStatusChange', this.trackWindowMode)
         current.disableLandscapeMultiWindow()
           .catch((e: BusinessError) => console.error('disableLandscapeMultiWindow failed', e))
-        current.setPreferredOrientation(window.Orientation.PORTRAIT)
-          .catch((e: BusinessError) => console.error('restore portrait failed', e))
+        this.setOrientation(window.Orientation.PORTRAIT)
       }
     } catch (e) {
-      console.error('Failed to restore game window', e)
+      console.error('恢复游戏窗口失败', e)
     }
   }
 
   aboutToAppear() {
-    const params = router.getParams() as Record<string, string | number | SlideEffect | Game>;
-    this.transitionType = params.type as SlideEffect;
-    this.game = params.data as Game;
+    this.audioTask.listen()
 
     try {
       const current = this.context.windowStage.getMainWindowSync()
       current.setWindowSystemBarEnable([])
       current.setWindowLayoutFullScreen(true)
 
-      if (deviceInfo.deviceType === '2in1') {
+      if (IS_PC) {
         current.setWindowDecorVisible(false)
         current.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)
           .catch((e: BusinessError) => console.error('maximize failed', e))
-      } else if (deviceInfo.deviceType === 'phone' || deviceInfo.deviceType === 'tablet') {
-        current.setPreferredOrientation(window.Orientation.LANDSCAPE)
-          .catch((e: BusinessError) => console.error('set landscape failed', e))
+      } else if (IS_MOBILE) {
+        this.setOrientation(window.Orientation.LANDSCAPE)
         current.enableLandscapeMultiWindow()
           .catch((e: BusinessError) => console.error('enableLandscapeMultiWindow failed', e))
-        this.trackWindowMode(current.getWindowStatus())
-        current.on('windowStatusChange', this.trackWindowMode)
         current.on('windowVisibilityChange', this.handleVisibility)
       }
     } catch (e) {
-      console.error('Failed to configure game window', e)
+      console.error('配置游戏窗口失败', e)
     }
+  }
 
-    if (this.game.nickname && this.game.tips && this.game.tips.length > 0) {
-      router.showAlertBeforeBackPage({
-        message: this.game.nickname + ', ' + this.game.tips[this.tipsindex]
+  private loadFailed(controller: webview.WebviewController, request: WebResourceRequest): void {
+    if (controller === this.controller && request.isMainFrame()) {
+      this.hasError = true
+      this.audioTask.stop()
+    }
+  }
+
+  @Builder
+  gameWeb(gameId: string, controller: webview.WebviewController) {
+    Web({ src: gameUrl(gameId), controller })
+      .onControllerAttached(() => controller.setCustomUserAgent(USER_AGENT))
+      .fileAccess(true)
+      .javaScriptAccess(true)
+      .domStorageAccess(true)
+      .databaseAccess(true)
+      .mixedMode(MixedMode.All)
+      .onlineImageAccess(true)
+      .zoomAccess(true)
+      .pinchSmooth(true)
+      .multiWindowAccess(true)
+      .onWindowNew(this.openPopup)
+      .runJavaScriptOnDocumentEnd([idleKeepAlive])
+      .onAudioStateChanged(event => {
+        if (controller === this.controller && !this.hasError) {
+          this.audioTask.playbackChanged(event.playing, gameId)
+        }
       })
-    }
-
-    console.log('游戏页面初始化完成:', this.game.name, this.game.url)
+      .onErrorReceive(event => this.loadFailed(controller, event.request))
+      .onHttpErrorReceive(event => this.loadFailed(controller, event.request))
+      .width('100%')
+      .height('100%')
   }
 
   build() {
     Stack() {
       if (this.hasError) {
-        // 错误状态
         Column() {
           Text('加载失败')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .margin({ bottom: 10 })
-          Text(this.errorMessage)
+          Text('页面加载失败，请检查网络连接')
             .fontSize(14)
             .textAlign(TextAlign.Center)
             .margin({ bottom: 20 })
           Button('重试')
-            .onClick(() => {
-              this.hasError = false
-              this.isLoading = true
-              this.controller.refresh()
-            })
+            .onClick(() => this.switchGame())
         }
         .width('100%')
         .height('100%')
@@ -168,53 +199,49 @@ struct GamePage {
         .backgroundColor(0xF5F5F5)
         .padding(20)
       } else {
-        // 游戏内容 - 始终显示WebView
-        Row() {
-          Column() {
-            Web({ src: this.game.url, controller: this.controller })
-              .fileAccess(true)
-              .javaScriptAccess(true)
-              .domStorageAccess(true)
-              .databaseAccess(true)
-              .mixedMode(MixedMode.All)
-              .onlineImageAccess(true)
-              .zoomAccess(true)
-              .pinchSmooth(true)
-              .backgroundColor(0xFFFFFF)
-              .userAgent(this.userAgent)
-              .onPageBegin(() => {
-                console.log('页面开始加载:', this.game.url)
-                this.isLoading = false
-                this.hasError = false
-                this.webViewReady = true
-
-                // 清理超时定时器
-                if (this.loadTimer) {
-                  clearTimeout(this.loadTimer)
-                  this.loadTimer = 0
-                }
-              })
-              .onPageEnd(() => {
-                console.log('页面加载完成:', this.game.url)
-                this.isLoading = false
-                this.webViewReady = true
-              })
-              .onHttpErrorReceive((event) => {
-                console.error('HTTP错误:', event.response.getResponseCode(), event.response.getReasonMessage())
-                if (!this.webViewReady) {
-                  this.hasError = true
-                  this.errorMessage = '页面加载失败，请检查网络连接'
-                }
-              })
-          }
-          .width('100%')
-          .height('100%')
-        }
-        .height('100%')
-        .backgroundColor(0xFFFFFF)
+        // 仅切换游戏时重建主 WebView，子窗口变化不影响游戏会话。
+        ForEach([this.gameId], (id: string) => {
+          this.gameWeb(id, this.controller)
+        }, (id: string) => id)
       }
+      ForEach(this.popups, (popup: Popup) => {
+        PopupPage({
+          controller: popup.controller,
+          openPopup: this.openPopup,
+          closePopup: () => this.closePopup(popup.id)
+        })
+      }, (popup: Popup) => popup.id.toString())
     }
     .width('100%')
     .height('100%')
+  }
+}
+
+@Component
+struct PopupPage {
+  controller?: webview.WebviewController
+  openPopup: (event: OnWindowNewEvent) => void = () => {}
+  closePopup: () => void = () => {}
+  @State private origin: string = ''
+
+  build() {
+    Column() {
+      Text(this.origin).fontSize(12).maxLines(1).padding(4)
+      Web({ src: '', controller: this.controller! })
+        .onControllerAttached(() => this.controller?.setCustomUserAgent(USER_AGENT))
+        .domStorageAccess(true)
+        .fileAccess(false)
+        .multiWindowAccess(true)
+        .onWindowNew(this.openPopup)
+        .onWindowExit(this.closePopup)
+        .onPageBegin(event => {
+          this.origin = /^https?:\/\//.test(event.url) ? url.URL.parseURL(event.url).origin : ''
+        })
+        .layoutWeight(1)
+        .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Color.White)
   }
 }

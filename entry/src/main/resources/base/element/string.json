@@ -10,7 +10,15 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "label"
+      "value": "咦？这里怎"
+    },
+    {
+      "name": "genshin_label",
+      "value": "云·原神"
+    },
+    {
+      "name": "star_rail_label",
+      "value": "云·星穹铁道"
     },
     {
       "name": "reason",

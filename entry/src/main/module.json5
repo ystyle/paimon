@@ -15,6 +15,9 @@
     "pages": "$profile:main_pages",
     "requestPermissions": [
       {
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
+      },
+      {
         "name" : "ohos.permission.INTERNET",
         "reason": "$string:reason",
         "usedScene": {
@@ -38,12 +41,19 @@
     "abilities": [
       {
         "name": "EntryAbility",
+        "backgroundModes": ["audioPlayback"],
         "preferMultiWindowOrientation": "landscape_auto",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
-        "icon": "$media:icon",
+        "icon": "$media:star_rail",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
+        "startWindowIcon": "$media:star_rail",
+        "metadata": [
+          {
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
+          }
+        ],
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "skills": [
